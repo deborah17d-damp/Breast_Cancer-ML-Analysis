@@ -1,0 +1,431 @@
+---
+title: "Predicting Breast Cancer Diagnosis: A Comparative Analysis of Classification Models"
+author: "Deborah Damptey"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: false
+    df_print: paged
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+                      fig.width = 8, fig.height = 6)
+```
+
+## Load necessary libraries
+
+```{r libraries}
+# Installing packages 
+required_packages <- c("e1071", "ggplot2", "caret", "dplyr", "glmnet",
+                       "randomForest", "corrplot", "leaps", "knitr",
+                       "kernlab", "readr")
+packages <- required_packages[
+  !vapply(required_packages, requireNamespace, logical(1), quietly = TRUE)
+]
+if (length(packages) > 0) install.packages(packages)
+
+library(ggplot2)
+library(caret)
+library(dplyr)
+library(e1071)
+library(corrplot)
+library(leaps)
+library(knitr)
+library(glmnet)
+library(randomForest)
+library(kernlab)
+library(readr)  
+```
+
+## Loading Data
+
+```{r load-data}
+Breast <- read.csv("Breast_cancer.csv")
+Breast <- Breast[, colSums(!is.na(Breast)) > 0]
+
+str(Breast)
+colSums(is.na(Breast))
+summary(Breast)
+```
+
+## Exploratory Analysis
+
+### Distribution of the diagnosis (Figures 1.2 and 1.3)
+
+```{r diagnosis-bar}
+# Bar chart for Diagnosis
+diagnosis_table <- table(Breast$diagnosis)
+barplot(diagnosis_table,
+        col = c("lightblue", "salmon"),
+        main = "Distribution of Breast Cancer Diagnosis",
+        xlab = "Diagnosis",
+        ylab = "Frequency",
+        legend.text = TRUE,
+        args.legend = list(x = "topright", bty = "n"))
+```
+
+```{r diagnosis-pie}
+# Pie chart
+diagnosis_table <- table(Breast$diagnosis)
+pie(diagnosis_table,
+    labels = paste0(names(diagnosis_table), " (",
+                    round(prop.table(diagnosis_table) * 100, 1), "%)"),
+    col = c("lightblue", "salmon"),
+    main = "Distribution of Breast Cancer Diagnosis")
+```
+
+## Feature Selection
+
+Recursive Feature Elimination (RFE) with cross-validation using Random
+Forest to select significant variables across folds.
+
+```{r prepare-features}
+# Dropping the ID column and convert diagnosis to factor
+Breast$id <- NULL
+Breast$diagnosis <- as.factor(Breast$diagnosis)
+
+# Clean column names to remove spaces and special characters
+colnames(Breast) <- make.names(colnames(Breast))
+
+# Split the data into features (X) and target (y)
+X <- Breast[, -1]
+y <- Breast$diagnosis
+```
+
+```{r rfe, cache=TRUE}
+ctrl_1 <- rfeControl(functions = rfFuncs,
+                     method = "cv",
+                     number = 10,
+                     verbose = FALSE)
+
+# Perform RFE with cross-validation
+rfe_2 <- rfe(X, y,
+             sizes = c(1:30),
+             rfeControl = ctrl_1,
+             metric = "Accuracy")
+print(rfe_2)
+```
+
+```{r rfe-plot}
+# Plot the results
+plot(rfe_2, type = c("g", "o"))
+
+# Get the selected features
+features <- rfe_2$optVariables
+print(features)
+```
+
+### Using significant variables from Random Forest
+
+```{r selected-features}
+features <- c("diagnosis", "area_worst", "concave.points_worst", "perimeter_worst",
+              "radius_worst", "texture_worst", "concave.points_mean",
+              "area_se", "concavity_worst", "texture_mean",
+              "smoothness_worst", "concavity_mean")
+
+data <- Breast[, features]
+data$diagnosis <- as.factor(data$diagnosis)
+head(data)
+```
+
+## Exploratory Analysis of the 11 Selected Variables
+
+```{r eda-11-summary}
+data <- Breast[, features]
+data$diagnosis <- as.factor(data$diagnosis)
+head(data)
+if (interactive()) View(data)  
+summary(data)
+```
+
+### Summary statistics (Table 1.1)
+
+```{r table-1-1}
+summary_table <- data.frame(
+  Variable = names(data)[-1],
+  Min      = sapply(data[-1], min),
+  Q1       = sapply(data[-1], quantile, 0.25),
+  Median   = sapply(data[-1], median),
+  Mean     = sapply(data[-1], mean),
+  Q3       = sapply(data[-1], quantile, 0.75),
+  Max      = sapply(data[-1], max),
+  row.names = NULL
+)
+kable(summary_table, digits = 5,
+      caption = "Table 1.1 Summary statistics (Diagnosis: M = 212, B = 357)")
+```
+
+### Correlation (Figure 1.1)
+
+```{r correlation, fig.width=9, fig.height=8}
+#correlation
+data <- data[, !names(data) %in% "diagnosis"]
+corr <- cor(data)
+corrplot(corr, method = "color", type = "full", tl.col = "black", tl.cex = 0.8)
+```
+
+### Scatter plot of variables (Figure 1.4)
+
+```{r pairs, fig.width=12, fig.height=12}
+#Scatter Plot of Variables
+pairs(data)
+```
+
+### Histograms
+
+```{r histograms, fig.width=6, fig.height=4}
+numeric_columns <- data %>% select(where(is.numeric))
+
+#creating histograms
+for (col in colnames(numeric_columns)) {
+  range_col <- range(data[[col]], na.rm = TRUE)
+  binwidth_value <- (range_col[2] - range_col[1]) / 30
+
+  # Create a histogram for each numeric variable
+  p <- ggplot(data, aes(x = .data[[col]])) +
+    geom_histogram(binwidth = binwidth_value, fill = "skyblue",
+                   color = "black", alpha = 0.7) +
+    labs(title = paste("Histogram of", col), x = col, y = "Frequency") +
+    theme_minimal()
+
+  print(p)  # show in the knitted report
+
+  # Saving plot (e.g., PNG format)
+  ggsave(paste0("histogram_", col, ".png"), plot = p)
+}
+```
+
+## Splitting Data
+
+```{r split}
+data <- Breast[, features]
+data$diagnosis <- as.factor(data$diagnosis)
+
+#SPLITTING DATA
+set.seed(123)
+train_indices <- sample(1:nrow(data), size = 0.7 * nrow(data))
+train_data <- data[train_indices, ]
+test_data <- data[-train_indices, ]
+
+cat("Training rows:", nrow(train_data), " Test rows:", nrow(test_data), "\n")
+```
+
+## Results
+
+### a) Logistic Regression
+
+```{r logistic}
+#Logistic Regression
+set.seed(123)
+logit_model <- train(diagnosis ~ .,
+                     data = train_data,
+                     method = "glm",
+                     family = "binomial",
+                     trControl = trainControl(method = "cv", number = 5),
+                     metric = "Accuracy")
+print(logit_model)
+summary(logit_model)
+
+# Make predictions on the training set
+train_predictions <- predict(logit_model, train_data)
+
+# Calculate the training error (misclassification rate)
+train_conf_matrix <- confusionMatrix(train_predictions, train_data$diagnosis)
+
+# View the confusion matrix and training error
+print(train_conf_matrix)
+cat("Training Error (Misclassification Rate): ",
+    1 - train_conf_matrix$overall['Accuracy'], "\n")
+train_conf_matrix$overall['Accuracy']
+```
+
+```{r logistic-test}
+#Prediction on Test Data
+test_predictions_log <- predict(logit_model, test_data)
+test_conf_matrix <- confusionMatrix(test_predictions_log, test_data$diagnosis)
+print(test_conf_matrix)
+
+test_accuracy_log <- test_conf_matrix$overall['Accuracy']
+cat("Test Accuracy: ", test_accuracy_log, "\n")
+
+# Calculate the test error (misclassification rate)
+test_error_log <- 1 - test_accuracy_log  # FIX 7: was `1 - test_accuracy`
+cat("Test Error (Misclassification Rate): ", test_error_log, "\n")
+```
+
+### b) Support Vector Machine
+
+#### i) Linear kernel
+
+```{r svm-linear}
+#SUPPORT VECTOR MACHINE
+set.seed(24)
+train_data$diagnosis <- as.factor(train_data$diagnosis)
+
+# Fit SVM with Linear Kernel
+ctrl <- trainControl(method = "cv", number = 5)
+svm_linear <- train(diagnosis ~ ., data = data, method = "svmLinear", trControl = ctrl)
+print(svm_linear)
+
+pred_linear <- predict(svm_linear, train_data)
+train_error_linear <- mean(pred_linear != train_data$diagnosis)
+cat("Training Error for Linear Kernel: ", train_error_linear, "\n")
+
+training_accuracy_linear <- svm_linear$results$Accuracy
+cat("Training Accuracy: ", training_accuracy_linear, "\n")
+```
+
+```{r svm-linear-test}
+#Prediction with Kernel=Linear
+test_predictions_linear <- predict(svm_linear, newdata = test_data)
+conf_matrix_Line <- confusionMatrix(test_predictions_linear, test_data$diagnosis)
+print(conf_matrix_Line)
+
+test_accuracy_linear <- conf_matrix_Line$overall['Accuracy']
+cat("Test Accuracy: ", test_accuracy_linear, "\n")   # FIX 8: was test_accuracy_line
+test_error_linear <- 1 - test_accuracy_linear         # FIX 8: was test_accuracy_line
+cat("Test Error: ", test_error_linear, "\n")          # FIX 8: was test_error_line
+```
+
+#### ii) Polynomial kernel
+
+```{r svm-poly}
+# Fit SVM with Polynomial Kernel
+set.seed(123)
+train_data$diagnosis <- as.factor(train_data$diagnosis)
+ctrl <- trainControl(method = "cv", number = 5)
+svm_poly <- train(diagnosis ~ ., data = train_data, method = "svmPoly", trControl = ctrl)
+print(svm_poly)
+
+pred_poly <- predict(svm_poly, train_data)
+train_error_poly <- mean(pred_poly != train_data$diagnosis)
+cat("Training Error for Polynomial Kernel: ", train_error_poly, "\n")
+training_accuracy_poly <- 1 - train_error_poly
+cat("Training Accuracy: ", training_accuracy_poly, "\n")
+
+# Prediction on test data with Polynomial Kernel
+test_predictions_poly <- predict(svm_poly, newdata = test_data)
+conf_matrix_poly <- confusionMatrix(test_predictions_poly, test_data$diagnosis)
+print(conf_matrix_poly)
+
+test_accuracy_poly <- conf_matrix_poly$overall['Accuracy']
+cat("Test Accuracy: ", test_accuracy_poly, "\n")
+test_error_poly <- 1 - test_accuracy_poly
+cat("Test Error: ", test_error_poly, "\n")
+```
+
+#### iii) Radial kernel
+
+```{r svm-radial}
+# Fit SVM with Radial Kernel (RBF)
+set.seed(2)
+train_data$diagnosis <- as.factor(train_data$diagnosis)
+ctrl <- trainControl(method = "cv", number = 5)
+svm_rbf <- train(diagnosis ~ ., data = train_data, method = "svmRadial", trControl = ctrl)
+print(svm_rbf)
+
+pred_rbf <- predict(svm_rbf, train_data)
+train_error_rbf <- mean(pred_rbf != train_data$diagnosis)
+cat("Training Error for Radial Kernel: ", train_error_rbf, "\n")
+training_accuracy_rbf <- 1 - train_error_rbf
+cat("Training Accuracy: ", training_accuracy_rbf, "\n")
+
+# Prediction on test data with Radial Kernel
+test_predictions_rbf <- predict(svm_rbf, newdata = test_data)
+conf_matrix_rbf <- confusionMatrix(test_predictions_rbf, test_data$diagnosis)
+print(conf_matrix_rbf)
+
+test_accuracy_rbf <- conf_matrix_rbf$overall['Accuracy']
+cat("Test Accuracy: ", test_accuracy_rbf, "\n")
+test_error_rbf <- 1 - test_accuracy_rbf
+cat("Test Error: ", test_error_rbf, "\n")
+```
+
+#### iv) Comparing the three SVM kernels (Table 1.2)
+
+```{r svm-comparison}
+comparison_table <- data.frame(
+  Kernel = c("Linear", "Polynomial", "Radial"),
+  Training_Accuracy = c(training_accuracy_linear, training_accuracy_poly,
+                        training_accuracy_rbf),
+  Training_Error = c(train_error_linear, train_error_poly, train_error_rbf),
+  Test_Accuracy = c(test_accuracy_linear, test_accuracy_poly, test_accuracy_rbf),
+  Test_Error = c(test_error_linear, test_error_poly, test_error_rbf)
+)
+
+# Comparison table
+print(comparison_table)
+kable(comparison_table, digits = 7,
+      caption = "Table 1.2 Comparison of Three SVM Kernels")
+
+# Finding the model with the smallest test error
+best_model <- comparison_table[which.min(comparison_table$Test_Error), ]
+
+# Best Model Based on test accuracy and error
+cat("Best Model: ", best_model$Kernel, "\n")
+cat("Test Accuracy: ", best_model$Test_Accuracy, "\n")
+cat("Test Error: ", best_model$Test_Error, "\n")
+```
+
+### c) Random Forest
+
+```{r random-forest}
+# Fit Random Forest model on the training data
+set.seed(123)
+train_control <- trainControl(method = "cv", number = 5, savePredictions = "all")
+rf_cv_model <- train(diagnosis ~ ., data = train_data,
+                     method = "rf",
+                     trControl = train_control,
+                     metric = "Accuracy") # Optimize for accuracy
+print(rf_cv_model)
+
+predictions <- rf_cv_model$pred
+if (sum(is.na(predictions$pred)) > 0) {
+  cat("There are NA values in predictions. Fixing...\n")
+}
+predictions$pred <- as.factor(predictions$pred)
+predictions$obs <- as.factor(predictions$obs)
+levels(predictions$obs) <- levels(predictions$pred)
+
+
+training_error_random <- mean(predictions$pred != predictions$obs)
+cat("Random Forest - Training Error (Misclassification Rate): ",
+    training_error_random, "\n")
+confusionMatrix(rf_cv_model)
+```
+
+```{r random-forest-test}
+# Prediction on test data using the trained Random Forest model
+test_predictions_rf <- predict(rf_cv_model, newdata = test_data)
+
+# Confusion Matrix
+conf_matrix_rf <- confusionMatrix(test_predictions_rf, test_data$diagnosis)
+print(conf_matrix_rf)
+
+test_accuracy_rf <- conf_matrix_rf$overall['Accuracy']
+cat("Test Accuracy for Random Forest: ", test_accuracy_rf, "\n")
+test_error_rf <- 1 - test_accuracy_rf
+cat("Test Error for Random Forest: ", test_error_rf, "\n")
+```
+
+## Evaluation of Three Classification Models (Table 1.3)
+
+```{r model-comparison}
+#COMPARISON ACROSS THE THREE MODELS
+Table <- data.frame(
+  Model = c("Logistic Regression", "SVM Linear", "Random Forest"),
+  Test_Accuracy = c(test_accuracy_log, test_accuracy_linear, test_accuracy_rf),
+  Test_Error = c(test_error_log, test_error_linear, test_error_rf)
+)
+print(Table)
+kable(Table, digits = 7,
+      caption = "Table 1.3 Comparing the Performance of Three Classification Models")
+
+best_model_1 <- Table[which.min(Table$Test_Error), ]
+cat("Best Model based on Test Error: ", best_model_1$Model, "\n")
+cat("Test Accuracy of Best Model: ", best_model_1$Test_Accuracy, "\n")
+cat("Test Error of Best Model: ", best_model_1$Test_Error, "\n")
+```
+
